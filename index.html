@@ -408,6 +408,10 @@
         }
 
         .summary-row.total-row {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+            align-items: start;
+            gap: 8px;
             font-size: 18px;
             font-weight: 900;
             color: var(--brand-black);
@@ -415,8 +419,38 @@
             padding-top: 4px;
         }
 
+        .summary-total-label {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+        }
+
+        .summary-total-amount {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            white-space: nowrap;
+        }
+
         .summary-row.total-row span:last-child {
             color: var(--brand-pink);
+        }
+
+        .btn-kamaaina-discount {
+            border: 1px solid var(--brand-pink);
+            border-radius: 999px;
+            padding: 6px 8px;
+            background: var(--brand-white);
+            color: var(--brand-pink);
+            font-size: 12px;
+            font-weight: 800;
+            line-height: 1.2;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+
+        .btn-kamaaina-discount[hidden] {
+            display: none;
         }
 
         .btn-checkout {
@@ -1285,13 +1319,28 @@
         .order-total-counts {
             font-size: 12px;
             font-weight: 400;
-            color: var(--text-muted);
+            color: var(--brand-pink);
             white-space: nowrap;
         }
 
         .order-total-counts strong {
-            color: var(--text-dark);
+            color: var(--brand-pink);
             font-weight: 900;
+        }
+
+        .discount-details {
+            display: flex;
+            justify-content: flex-end;
+            gap: 5px;
+            margin-top: 1px;
+            color: var(--brand-pink);
+            font-size: 12px;
+            font-weight: 400;
+            white-space: nowrap;
+        }
+
+        .discount-details[hidden] {
+            display: none;
         }
 
         .btn-comp-toggle.is-free {
@@ -1453,14 +1502,22 @@
             <div id="cart-list" class="cart-items-list"></div>
             <div class="cart-summary">
                 <div class="summary-row total-row">
-                    <span>
-                        Order Total
+                    <span class="summary-total-label">
+                        <span>Order Total</span>
                         <span class="order-total-counts">
                             (Paid: <strong id="cart-paid-units">0</strong> • Free: <strong
                                 id="cart-comp-units">0</strong>)
                         </span>
                     </span>
-                    <span id="cart-total-price">$0.00</span>
+                    <button id="cart-discount-button" class="btn-kamaaina-discount" type="button"
+                        onclick="cycleCartDiscount()" hidden>Kamaʻāina</button>
+                    <span class="summary-total-amount">
+                        <span id="cart-total-price">$0.00</span>
+                        <span id="cart-discount-details" class="discount-details" hidden>
+                            <span id="cart-discount-label"></span>
+                            <s id="cart-original-price"></s>
+                        </span>
+                    </span>
                 </div>
             </div>
             <!-- Normal checkout buttons -->
@@ -1652,15 +1709,15 @@
     </div>
 
     <nav class="bottom-nav">
-        <button class="nav-item active" onclick="switchTab('tab-register', this)">
+        <button class="nav-item active" data-tab="tab-register" onclick="switchTab('tab-register', this)">
             <span class="nav-icon">🛒</span>
             <span>Register</span>
         </button>
-        <button class="nav-item" onclick="switchTab('tab-inventory', this)">
+        <button class="nav-item" data-tab="tab-inventory" onclick="switchTab('tab-inventory', this)">
             <span class="nav-icon">📦</span>
             <span>Inventory</span>
         </button>
-        <button class="nav-item" onclick="switchTab('tab-stats', this)">
+        <button class="nav-item" data-tab="tab-stats" onclick="switchTab('tab-stats', this)">
             <span class="nav-icon">📊</span>
             <span>Stats & Export</span>
         </button>
@@ -1824,6 +1881,8 @@
             tempPhotoBase64: "",
             isSyncing: false
         };
+
+        let cartDiscountPercent = 0;
 
         let lastHapticAt = 0;
         function haptic(type = 'light') {
@@ -2103,15 +2162,33 @@
             if (btn) btn.textContent = text;
         }
 
+        const ACTIVE_TAB_KEY = 'cream_daddy_active_tab';
+
         window.switchTab = function (tabId, el) {
+            const target = document.getElementById(tabId);
+            if (!target || !target.classList.contains('tab-content')) return;
             document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
             document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
-            const target = document.getElementById(tabId);
-            if (target) target.classList.add('active');
-            if (el) el.classList.add('active');
+            target.classList.add('active');
+            const navItem = el || [...document.querySelectorAll('.nav-item')].find(button => button.dataset.tab === tabId);
+            if (navItem) navItem.classList.add('active');
+            try {
+                sessionStorage.setItem(ACTIVE_TAB_KEY, tabId);
+            } catch (error) {
+                console.warn('Could not save active tab:', error);
+            }
             renderStats();
             renderInventoryTable();
         };
+
+        function restoreActiveTab() {
+            try {
+                const tabId = sessionStorage.getItem(ACTIVE_TAB_KEY);
+                if (tabId) window.switchTab(tabId);
+            } catch (error) {
+                console.warn('Could not restore active tab:', error);
+            }
+        }
 
         // Cream Daddy Shared Venue Catalog Frontend V2
         const VENUE_ADD_NEW = '__ADD_NEW_VENUE__';
@@ -2513,6 +2590,39 @@ Historical Sales Log records will remain unchanged.`
             if (giftActions) giftActions.style.display = 'none';
             if (pendingActions) pendingActions.style.display = 'grid';
         }
+        function getCartTotals() {
+            let paidUnits = 0;
+            let compUnits = 0;
+            let rawSubtotal = 0;
+
+            STATE.cart.forEach(item => {
+                const quantity = Number(item.qty) || 0;
+                if (item.isComp) {
+                    compUnits += quantity;
+                } else {
+                    paidUnits += quantity;
+                    rawSubtotal += quantity * (Number(item.price) || 0);
+                }
+            });
+
+            const subtotal = Math.round((rawSubtotal + Number.EPSILON) * 100) / 100;
+            const discountAmount = Math.round((subtotal * cartDiscountPercent / 100 + Number.EPSILON) * 100) / 100;
+            return {
+                paidUnits,
+                compUnits,
+                subtotal,
+                discountAmount,
+                totalPrice: Math.round((subtotal - discountAmount + Number.EPSILON) * 100) / 100
+            };
+        }
+
+        window.cycleCartDiscount = function () {
+            if (!STATE.cart.some(item => !item.isComp && Number(item.qty) > 0)) return;
+            cartDiscountPercent = cartDiscountPercent === 0 ? 10 : cartDiscountPercent === 10 ? 20 : 0;
+            haptic('light');
+            renderRegister();
+        };
+
         window.startVenmoTransaction = async function () {
 
             if (STATE.cart.length === 0) {
@@ -2527,16 +2637,7 @@ Historical Sales Log records will remain unchanged.`
             // Copy total to clipboard
             try {
 
-                const amount =
-                    Number(
-                        STATE.cart.reduce(
-                            (sum, item) =>
-                                sum +
-                                ((Number(item.price) || 0) *
-                                    (Number(item.qty) || 1)),
-                            0
-                        )
-                    ).toFixed(2);
+                const amount = getCartTotals().totalPrice.toFixed(2);
 
                 await navigator.clipboard.writeText(amount);
 
@@ -2617,16 +2718,15 @@ Historical Sales Log records will remain unchanged.`
                 return;
             }
 
+            const cartTotals = getCartTotals();
             let totalUnitsSold = 0;
             let totalUnitsGiven = 0;
-            let totalPrice = 0;
 
             const orderItems = STATE.cart.map(it => {
                 if (it.isComp) {
                     totalUnitsGiven += it.qty;
                 } else {
                     totalUnitsSold += it.qty;
-                    totalPrice += (it.qty * it.price);
                 }
                 return { ...it };
             });
@@ -2648,7 +2748,13 @@ Historical Sales Log records will remain unchanged.`
 
                 items: orderItems,
 
-                totalPrice: totalPrice,
+                subtotal: cartTotals.subtotal,
+
+                discountPercent: cartDiscountPercent,
+
+                discountAmount: cartTotals.discountAmount,
+
+                totalPrice: cartTotals.totalPrice,
 
                 totalUnitsSold: totalUnitsSold,
 
@@ -2758,23 +2864,27 @@ Historical Sales Log records will remain unchanged.`
                 `).join('');
             }
 
-            let paidUnits = 0;
-            let compUnits = 0;
-            let totalDollars = 0;
+            const hasPaidItems = STATE.cart.some(it => !it.isComp && Number(it.qty) > 0);
+            if (!hasPaidItems) cartDiscountPercent = 0;
+            const cartTotals = getCartTotals();
 
-            STATE.cart.forEach(it => {
-                if (it.isComp) compUnits += it.qty;
-                else {
-                    paidUnits += it.qty;
-                    totalDollars += (it.qty * it.price);
-                }
-            });
-
-            document.getElementById('cart-paid-units').textContent = paidUnits;
+            document.getElementById('cart-paid-units').textContent = cartTotals.paidUnits;
             const cartCompUnits = document.getElementById('cart-comp-units');
-            cartCompUnits.textContent = compUnits;
+            cartCompUnits.textContent = cartTotals.compUnits;
             cartCompUnits.style.color = 'var(--success)';
-            document.getElementById('cart-total-price').textContent = `$${totalDollars.toFixed(2)}`;
+            document.getElementById('cart-total-price').textContent = `$${cartTotals.totalPrice.toFixed(2)}`;
+            const discountButton = document.getElementById('cart-discount-button');
+            discountButton.hidden = !hasPaidItems;
+            discountButton.setAttribute('aria-pressed', String(cartDiscountPercent > 0));
+            discountButton.setAttribute('aria-label', cartDiscountPercent === 0
+                ? 'Kamaʻāina discount. Click to apply 10 percent.'
+                : `${cartDiscountPercent} percent discount applied. Click to ${cartDiscountPercent === 10 ? 'apply 20 percent' : 'remove the discount'}.`);
+            const discountDetails = document.getElementById('cart-discount-details');
+            discountDetails.hidden = cartDiscountPercent === 0;
+            if (cartDiscountPercent > 0) {
+                document.getElementById('cart-discount-label').textContent = `${cartDiscountPercent}% off`;
+                document.getElementById('cart-original-price').textContent = `$${cartTotals.subtotal.toFixed(2)}`;
+            }
             showNormalCheckoutButtons();
             updateVenueDependentControls();
         }
@@ -2919,11 +3029,31 @@ Historical Sales Log records will remain unchanged.`
         const STATS_FILTER_KEY = 'cream_daddy_stats_filters';
         let statsFilters = {
             selectedVenues: [],
-            mode: 'ALL_TIME',
-            singleDate: '',
+            mode: 'SINGLE_DATE',
+            singleDate: localTodayDate(),
             startDate: '',
             endDate: ''
         };
+
+        function defaultStatsFilters() {
+            return {
+                selectedVenues: [],
+                mode: 'SINGLE_DATE',
+                singleDate: localTodayDate(),
+                startDate: '',
+                endDate: ''
+            };
+        }
+
+        function clearedStatsFilters() {
+            return {
+                selectedVenues: [],
+                mode: 'ALL_TIME',
+                singleDate: '',
+                startDate: '',
+                endDate: ''
+            };
+        }
 
         function loadStatsFilters() {
             try {
@@ -3159,7 +3289,7 @@ Historical Sales Log records will remain unchanged.`
         };
 
         window.clearStatsFilters = function () {
-            statsFilters = { selectedVenues: [], mode: 'ALL_TIME', singleDate: '', startDate: '', endDate: '' };
+            statsFilters = defaultStatsFilters();
             saveStatsFilters();
             syncStatsFilterControls();
             renderStats();
@@ -3516,7 +3646,10 @@ Historical Sales Log records will remain unchanged.`
         });
 
         window.addEventListener('DOMContentLoaded', () => {
+            restoreActiveTab();
             loadSavedState();
+            loadStatsFilters();
+            syncStatsFilterControls();
             checkForIncomingSyncPayload();
             renderAll();
             const venmoPaymentPending =
@@ -3667,7 +3800,7 @@ Historical Sales Log records will remain unchanged.`
         function mafFmt(v){ if(!v)return ''; const p=v.split('-').map(Number); return new Date(p[0],p[1]-1,p[2]).toLocaleDateString([],{month:'numeric',day:'numeric',year:'2-digit'}); }
         function mafRenderCard(){
             const card=document.getElementById('stats-filter-card'); if(!card)return;
-            card.innerHTML=`<div class="maf-header"><div class="maf-title card-title">🔎 Analytics Filters</div>${mafActive()?'<button class="maf-reset" type="button" onclick="mafReset()">Reset</button>':''}</div><div class="maf-chip-row"><button class="maf-filter-button" type="button" onclick="mafOpen()">Filter</button><span id="maf-chips" style="display:contents"></span></div>`;
+            card.innerHTML=`<div class="maf-header"><div class="maf-title card-title">🔎 Analytics Filters</div><button class="maf-reset" type="button" onclick="mafReset()">Reset</button></div><div class="maf-chip-row"><button class="maf-filter-button" type="button" onclick="mafOpen()">Filter</button><span id="maf-chips" style="display:contents"></span></div>`;
             const box=card.querySelector('#maf-chips');
             (statsFilters.selectedVenues||[]).forEach(v=>mafAddChip(box,v,()=>mafRemoveVenue(v)));
             if(statsFilters.mode==='SINGLE_DATE') mafAddChip(box,mafFmt(statsFilters.singleDate),mafRemoveDate);
@@ -3677,11 +3810,11 @@ Historical Sales Log records will remain unchanged.`
         function mafCommit(){ saveStatsFilters(); mafRenderCard(); renderStats(); }
         function mafRemoveVenue(v){ statsFilters.selectedVenues=(statsFilters.selectedVenues||[]).filter(x=>x!==v); mafCommit(); }
         function mafRemoveDate(){ Object.assign(statsFilters,{mode:'ALL_TIME',singleDate:'',startDate:'',endDate:''}); mafCommit(); }
-        function mafReset(){ statsFilters={selectedVenues:[],mode:'ALL_TIME',singleDate:'',startDate:'',endDate:''}; mafCommit(); }
+        function mafReset(){ statsFilters=defaultStatsFilters(); mafCommit(); }
         function mafOpen(){ mafDraft=JSON.parse(JSON.stringify(statsFilters)); const seed=mafDraft.singleDate||mafDraft.startDate||localTodayDate(); const p=seed.split('-').map(Number); mafMonth=new Date(p[0],p[1]-1,1); mafRenderVenues(); mafRenderCalendar(); document.getElementById('maf-modal').classList.add('active'); }
         function mafClose(){ document.getElementById('maf-modal').classList.remove('active'); }
         function mafCancel(){ mafDraft=null; mafClose(); }
-        function mafClearDraft(){ mafDraft={selectedVenues:[],mode:'ALL_TIME',singleDate:'',startDate:'',endDate:''}; mafRenderVenues(); mafRenderCalendar(); }
+        function mafClearDraft(){ mafDraft=clearedStatsFilters(); mafRenderVenues(); mafRenderCalendar(); }
         function mafApply(){ if(mafDraft) statsFilters=mafDraft; mafDraft=null; mafCommit(); mafClose(); }
         function mafRenderVenues(){ const box=document.getElementById('maf-venues'); const venues=[...(window.statsVenueFilterOptions||[])].sort((a,b)=>a.localeCompare(b)); box.innerHTML=''; venues.forEach(v=>{ const label=document.createElement('label'); label.className='maf-venue'; const input=document.createElement('input'); input.type='checkbox'; input.checked=(mafDraft.selectedVenues||[]).includes(v); input.onchange=()=>{ const s=new Set(mafDraft.selectedVenues||[]); input.checked?s.add(v):s.delete(v); mafDraft.selectedVenues=[...s]; }; label.append(input,document.createTextNode(v)); box.append(label); }); if(!venues.length)box.textContent='No venues available.'; }
         function mafMoveMonth(n){ mafMonth=new Date(mafMonth.getFullYear(),mafMonth.getMonth()+n,1); mafRenderCalendar(); }
